@@ -1,0 +1,129 @@
+name: النسخة التجريبية (APK + ويندوز)
+
+# ريبو منفصل: بيقرا البرنامج الأصلي (amana-feed) قراءة بس ومش بيعدّل فيه حاجة
+# نسخة تجريبية ببيانات وهمية للعرض على العملاء — مش متصلة بأي سيرفر
+# المبرمج محمد سعيد 01123840671
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['build_demo.py', '.github/workflows/build-demo.yml']
+
+permissions:
+  contents: write
+
+jobs:
+  html:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: sm0902556-sketch/amana-feed, path: src }
+      - name: Build demo HTML
+        run: |
+          mkdir -p /tmp/libs && cd /tmp/libs && npm init -y >/dev/null && npm install --no-audit --no-fund jspdf@2.5.2 html-to-image@1.11.11
+          cd "$GITHUB_WORKSPACE" && mkdir -p out && python3 build_demo.py src /tmp/libs/node_modules out/feed-demo.html
+      - uses: actions/upload-artifact@v4
+        with: { name: demo-html, path: out/feed-demo.html }
+
+  android:
+    needs: html
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: sm0902556-sketch/amana-feed, path: src }
+      - uses: actions/download-artifact@v4
+        with: { name: demo-html, path: out }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.7' }
+      - name: Make demo app (local file, own package)
+        run: |
+          A=src/android/app
+          mkdir -p $A/src/main/assets && cp out/feed-demo.html $A/src/main/assets/index.html
+          sed -i "s|applicationId 'com.msaeed.amana'|applicationId 'com.msaeed.feeddemo'|" $A/build.gradle
+          sed -i 's|android:label="مصنع الأمانة"|android:label="برنامج مصنع الأعلاف (تجريبي)"|; s|com.msaeed.amana.files|com.msaeed.feeddemo.files|' $A/src/main/AndroidManifest.xml
+          M=$A/src/main/java/com/msaeed/amana/MainActivity.java
+          sed -i 's|"https://sm0902556-sketch.github.io/amana-feed/"|"file:///android_asset/index.html"|' $M
+          sed -i 's|if (HOST.equals(u.getHost())) return false;|if (HOST.equals(u.getHost()) \|\| "file".equals(u.getScheme())) return false;|' $M
+          sed -i 's|s.setDatabaseEnabled(true);|s.setDatabaseEnabled(true); s.setAllowFileAccess(true);|' $M
+          grep -q 'android_asset' $M && grep -q setAllowFileAccess $M && grep -q feeddemo $A/build.gradle
+      - name: Own signing key for the demo
+        run: keytool -genkeypair -keystore src/android/app/amana.jks -alias amana -keyalg RSA -keysize 2048 -validity 10000 -storepass demo-pass-2026 -keypass demo-pass-2026 -dname "CN=M saeed, O=Demo, C=EG"
+      - name: Build APK
+        working-directory: src/android
+        env:
+          KEYSTORE_PASS: demo-pass-2026
+        run: gradle assembleRelease --no-daemon
+      - run: cp src/android/app/build/outputs/apk/release/app-release.apk feed-demo.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: demo-latest
+          name: "النسخة التجريبية — برنامج مصنع الأعلاف"
+          body: |
+            نسخة تجريبية ببيانات وهمية للعرض
+            📱 الموبايل: feed-demo.apk
+            💻 الكمبيوتر (ويندوز): feed-demo-setup.exe
+            للشراء: المبرمج محمد سعيد — واتساب 01123840671
+          files: feed-demo.apk
+          make_latest: true
+
+  windows:
+    needs: html
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: { repository: sm0902556-sketch/amana-feed, path: src }
+      - uses: actions/download-artifact@v4
+        with: { name: demo-html, path: out }
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Make demo desktop app
+        shell: bash
+        run: |
+          D=src/desktop
+          cp out/feed-demo.html $D/index.html
+          cat > $D/main.js <<'JS'
+          // برنامج مصنع الأعلاف — نسخة تجريبية للعرض (بيانات وهمية)
+          // المبرمج محمد سعيد 01123840671
+          const { app, BrowserWindow, shell, Menu } = require('electron');
+          const path = require('path');
+          if (!app.requestSingleInstanceLock()) app.quit();
+          let win;
+          function create() {
+            win = new BrowserWindow({ width: 1280, height: 820, minWidth: 900, minHeight: 600,
+              title: 'برنامج مصنع الأعلاف (تجريبي)', icon: path.join(__dirname, 'build/icon.png'),
+              backgroundColor: '#2f5d34', autoHideMenuBar: true,
+              webPreferences: { contextIsolation: true, sandbox: true, spellcheck: false } });
+            Menu.setApplicationMenu(null);
+            win.maximize();
+            win.loadFile(path.join(__dirname, 'index.html'));
+            win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
+            win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); shell.openExternal(url); } });
+          }
+          app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+          app.whenReady().then(create);
+          app.on('window-all-closed', () => app.quit());
+          JS
+          node -e "
+            const f='$D/package.json',p=require('./'+f);
+            p.name='feed-demo';p.productName='برنامج مصنع الأعلاف تجريبي';
+            p.description='نسخة تجريبية — المبرمج محمد سعيد 01123840671';
+            Object.assign(p.build,{appId:'com.msaeed.feeddemo',productName:'برنامج مصنع الأعلاف تجريبي',artifactName:'feed-demo-setup.\${ext}',files:['main.js','index.html','build/icon.png']});
+            p.build.nsis.shortcutName='برنامج مصنع الأعلاف (تجريبي)';
+            require('fs').writeFileSync(f,JSON.stringify(p,null,2));"
+      - name: Build Windows installer
+        working-directory: src/desktop
+        run: |
+          npm install --no-audit --no-fund
+          npm run dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: demo-latest
+          name: "النسخة التجريبية — برنامج مصنع الأعلاف"
+          files: src/desktop/dist/feed-demo-setup.exe
+          make_latest: true
